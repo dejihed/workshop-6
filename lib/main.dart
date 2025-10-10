@@ -1,9 +1,28 @@
-// lib/main.dart
 import 'package:flutter/material.dart';
-import 'package:waiting_room_app/waiting_room_manager.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'queue_provider.dart';
 
-void main() {
-  runApp(const WaitingRoomApp());
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Load env file
+  await dotenv.load(fileName: "assets/.env");
+
+  // Initialize Supabase
+  final supabaseUrl = dotenv.env['SUPABASE_URL']!;
+  final supabaseAnonKey = dotenv.env['SUPABASE_ANON_KEY']!;
+  await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+
+
+
+  runApp(
+    ChangeNotifierProvider(
+      create: (context) => QueueProvider(),
+      child: const WaitingRoomApp(),
+    ),
+  );
 }
 
 class WaitingRoomApp extends StatelessWidget {
@@ -11,100 +30,99 @@ class WaitingRoomApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
-      home: WaitingRoomScreen(),
-    );
-  }
-}
+    final controller = TextEditingController();
 
-class WaitingRoomScreen extends StatefulWidget {
-  const WaitingRoomScreen({super.key});
-
-  @override
-  State<WaitingRoomScreen> createState() => _WaitingRoomScreenState();
-}
-
-class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
-  // Our logic manager is now part of the UI state.
-  final WaitingRoomManager _manager = WaitingRoomManager();
-
-  // This controller manages the text input field's value.
-  final TextEditingController _controller = TextEditingController();
-
-  void _addClient() {
-    if (_controller.text.isNotEmpty) {
-      setState(() {
-        _manager.addClient(_controller.text.trim());
-        _controller.clear();
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose(); // Dispose controller to prevent memory leaks
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Local Waiting Room'),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          children: [
-            // Input row
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    decoration: const InputDecoration(
-                      labelText: 'Client Name',
-                      border: OutlineInputBorder(),
+    return MaterialApp(
+      title: 'Waiting Room',
+      theme: ThemeData(primarySwatch: Colors.blue),
+      home: Scaffold(
+        appBar: AppBar(
+          title: const Text('Waiting Room'),
+          centerTitle: true,
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            children: [
+              // Input Field
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      decoration:
+                      const InputDecoration(hintText: 'Enter name'),
+                      onSubmitted: (name) {
+                        if (name.trim().isEmpty) return;
+                        context.read<QueueProvider>().addClient(name);
+                        controller.clear();
+                      },
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: _addClient,
-                  child: const Text('Add'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            // Queue length
-            Text(
-              'Clients in Queue: ${_manager.clients.length}',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            // List of clients with delete button
-            Expanded(
-              child: ListView.builder(
-                itemCount: _manager.clients.length,
-                itemBuilder: (context, index) {
-                  final clientName = _manager.clients[index];
-                  return Card(
-                    child: ListTile(
-                      title: Text(clientName),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete),
-                        onPressed: () {
-                          setState(() {
-                            _manager.removeClient(clientName);
-                          });
-                        },
-                      ),
-                    ),
-                  );
-                },
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      final name = controller.text;
+                      if (name.trim().isEmpty) return;
+                      context.read<QueueProvider>().addClient(name);
+                      controller.clear();
+                    },
+                    child: const Text('Add'),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 20),
+              // Queue List
+              Expanded(
+                child: Consumer<QueueProvider>(
+                  builder: (context, provider, _) {
+                    if (provider.clients.isEmpty) {
+                      return const Center(
+                          child: Text('No one in queue yet...'));
+                    }
+                    return ListView.builder(
+                      itemCount: provider.clients.length,
+                      itemBuilder: (context, index) {
+                        final client = provider.clients[index];
+                        return Card(
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                          child: ListTile(
+                            title: Text(client.name),
+                            subtitle: Text(
+                              client.createdAt.toString().split(' ')[0],
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.grey),
+                            ),
+                            trailing: IconButton(
+                              icon:
+                              const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () {
+                                context
+                                    .read<QueueProvider>()
+                                    .removeClient(client.id);
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              // Next Button
+              const SizedBox(height: 20),
+              ElevatedButton.icon(
+                onPressed: () {
+                  context.read<QueueProvider>().nextClient();
+                },
+                icon: const Icon(Icons.arrow_forward),
+                label: const Text('Next Client'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
