@@ -7,19 +7,15 @@ import 'queue_provider.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Load env file
   await dotenv.load(fileName: "assets/.env");
 
-  // Initialize Supabase
   final supabaseUrl = dotenv.env['SUPABASE_URL']!;
   final supabaseAnonKey = dotenv.env['SUPABASE_ANON_KEY']!;
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
 
-
-
   runApp(
     ChangeNotifierProvider(
-      create: (context) => QueueProvider(),
+      create: (_) => QueueProvider()..initialize(),
       child: const WaitingRoomApp(),
     ),
   );
@@ -27,6 +23,13 @@ void main() async {
 
 class WaitingRoomApp extends StatelessWidget {
   const WaitingRoomApp({super.key});
+
+  double? _safeDouble(dynamic val) {
+    if (val == null) return null;
+    if (val is num) return val.toDouble();
+    if (val is String) return double.tryParse(val);
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,14 +47,14 @@ class WaitingRoomApp extends StatelessWidget {
           padding: const EdgeInsets.all(16.0),
           child: Column(
             children: [
-              // Input Field
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: controller,
-                      decoration:
-                      const InputDecoration(hintText: 'Enter name'),
+                      decoration: const InputDecoration(
+                        hintText: 'Enter client name',
+                      ),
                       onSubmitted: (name) {
                         if (name.trim().isEmpty) return;
                         context.read<QueueProvider>().addClient(name);
@@ -72,34 +75,42 @@ class WaitingRoomApp extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 20),
-              // Queue List
               Expanded(
                 child: Consumer<QueueProvider>(
                   builder: (context, provider, _) {
                     if (provider.clients.isEmpty) {
                       return const Center(
-                          child: Text('No one in queue yet...'));
+                        child: Text('No one in queue yet...'),
+                      );
                     }
                     return ListView.builder(
                       itemCount: provider.clients.length,
                       itemBuilder: (context, index) {
                         final client = provider.clients[index];
+                        final lat = _safeDouble(client['lat']);
+                        final lng = _safeDouble(client['lng']);
+                        final isSynced = client['is_synced'] == 1;
+
                         return Card(
                           margin: const EdgeInsets.symmetric(vertical: 4),
                           child: ListTile(
-                            title: Text(client.name),
+                            leading: Icon(
+                              isSynced
+                                  ? Icons.check_circle
+                                  : Icons.sync_problem,
+                              color: isSynced ? Colors.green : Colors.redAccent,
+                            ),
+                            title: Text(client['name'] ?? 'Unnamed'),
                             subtitle: Text(
-                              client.createdAt.toString().split(' ')[0],
-                              style: const TextStyle(
-                                  fontSize: 12, color: Colors.grey),
+                              lat == null || lng == null
+                                  ? '📍 Location not captured'
+                                  : '📍 ${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}',
                             ),
                             trailing: IconButton(
-                              icon:
-                              const Icon(Icons.delete, color: Colors.red),
+                              icon: const Icon(Icons.delete, color: Colors.red),
                               onPressed: () {
-                                context
-                                    .read<QueueProvider>()
-                                    .removeClient(client.id);
+                                final id = client['id'].toString();
+                                context.read<QueueProvider>().deleteClient(id);
                               },
                             ),
                           ),
@@ -107,18 +118,6 @@ class WaitingRoomApp extends StatelessWidget {
                       },
                     );
                   },
-                ),
-              ),
-              // Next Button
-              const SizedBox(height: 20),
-              ElevatedButton.icon(
-                onPressed: () {
-                  context.read<QueueProvider>().nextClient();
-                },
-                icon: const Icon(Icons.arrow_forward),
-                label: const Text('Next Client'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green,
                 ),
               ),
             ],

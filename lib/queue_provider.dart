@@ -1,108 +1,106 @@
-// lib/queue_provider.dart
-import 'dart:async';
-import 'package:flutter/foundation.dart';
+import 'dart:async' show unawaited;
+import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:waiting_room_app/models/client.dart';
+import 'package:uuid/uuid.dart';
+import 'local_queue_service.dart';
+import 'geolocation_service.dart';
 
 class QueueProvider extends ChangeNotifier {
-  final List<Client> _clients = [];
-  List<Client> get clients => List.unmodifiable(_clients);
-
   final SupabaseClient _supabase = Supabase.instance.client;
-  StreamSubscription<List<Map<String, dynamic>>>? _subscription;
+  final LocalQueueService _localDb = LocalQueueService();
+  final GeolocationService _geoService = GeolocationService();
 
-  QueueProvider() {
-    _init();
+  List<Map<String, dynamic>> _clients = [];
+  List<Map<String, dynamic>> get clients => _clients;
+
+  Future<void> initialize() async {
+    await _loadQueue();
   }
 
-  Future<void> _init() async {
-    await _fetchInitialClients();
+  Future<void> _loadQueue() async {
+    _clients = await _localDb.getClients();
+    notifyListeners();
+    await _syncLocalToRemote();
     _setupRealtimeSubscription();
   }
 
-  // --- Fetch initial rows from the clients table
-  Future<void> _fetchInitialClients() async {
-    try {
-      final data = await _supabase
-          .from('clients')
-          .select()
-          .order('created_at', ascending: true);
-
-      debugPrint('Raw fetched data: $data');
-
-      if (data is List) {
-        _clients
-          ..clear()
-          ..addAll(data.map((e) => Client.fromMap(e as Map<String, dynamic>)));
-        _clients.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        debugPrint('Initial clients fetched: ${_clients.length}');
-        notifyListeners();
-      } else {
-        debugPrint('Fetched data is not a List!');
+  Future<void> _syncLocalToRemote() async {
+    final unsynced = await _localDb.getUnsyncedClients();
+    for (var client in unsynced) {
+      try {
+        final remoteClient = Map<String, dynamic>.from(client)
+          ..remove('is_synced');
+        await _supabase.from('clients').upsert(remoteClient);
+        await _localDb.markClientAsSynced(client['id'].toString());
+      } catch (e) {
+        print('Sync failed for ${client['id']}: $e');
       }
-    } catch (e, st) {
-      debugPrint('Error fetching clients: $e\n$st');
     }
-  }
 
-  // --- Realtime: listen to table changes as a stream
-  void _setupRealtimeSubscription() {
-    try {
-      final stream = _supabase.from('clients').stream(primaryKey: ['id']);
-      _subscription = stream.listen(
-            (List<Map<String, dynamic>> data) {
-          debugPrint('Realtime data received: $data');
-          _clients
-            ..clear()
-            ..addAll(data.map((e) => Client.fromMap(e)));
-          _clients.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-          notifyListeners();
-        },
-        onError: (err) => debugPrint('Realtime stream error: $err'),
-      );
-    } catch (e) {
-      debugPrint('Failed to set up realtime: $e');
-    }
+    _clients = await _localDb.getClients();
+    notifyListeners();
   }
 
   Future<void> addClient(String name) async {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
+    final position = await _geoService.getCurrentPosition();
+    final newClient = {
+      'id': const Uuid().v4(),
+      'name': name,
+      'lat': position?.latitude,
+      'lng': position?.longitude,
+      'created_at': DateTime.now().toIso8601String(),
+      'is_synced': 0,
+    };
+
+    await _localDb.insertClientLocally(newClient);
+    _clients.add(newClient);
+    _clients.sort((a, b) => a['created_at'].compareTo(b['created_at']));
+    notifyListeners();
 
     try {
       await _supabase.from('clients').insert({
-        'name': trimmed,
-        'created_at': DateTime.now().toIso8601String(),
+        'id': newClient['id'],
+        'name': newClient['name'],
+        'lat': newClient['lat'],
+        'lng': newClient['lng'],
+        'created_at': newClient['created_at'],
       });
-      debugPrint('Client added: $trimmed');
+      await _localDb.markClientAsSynced(newClient['id'].toString());
+      await _refreshFromSupabase();
     } catch (e) {
-      debugPrint('addClient error: $e');
+      print('Supabase insert failed: $e');
     }
   }
 
-  Future<void> removeClient(String id) async {
+  Future<void> deleteClient(String id) async {
     try {
-      // Optimistically remove from local list
-      _clients.removeWhere((client) => client.id == id);
+      await _supabase.from('clients').delete().eq('id', id);
+      final db = await _localDb.database;
+      await db.delete(LocalQueueService.tableName, where: 'id = ?', whereArgs: [id]);
+      _clients.removeWhere((c) => c['id'].toString() == id);
       notifyListeners();
-
-      // Delete from Supabase
-      await _supabase.from('clients').delete().match({'id': id});
-      debugPrint('Client removed: $id');
     } catch (e) {
-      debugPrint('removeClient error: $e');
+      print('Delete failed: $e');
     }
   }
 
-
-  Future<void> nextClient() async {
-    if (_clients.isEmpty) return;
-    await removeClient(_clients.first.id);
+  Future<void> _refreshFromSupabase() async {
+    try {
+      final data = await _supabase.from('clients').select().order('created_at');
+      _clients = List<Map<String, dynamic>>.from(data);
+      notifyListeners();
+    } catch (e) {
+      print('Refresh failed: $e');
+    }
   }
 
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
+  void _setupRealtimeSubscription() {
+    _supabase.from('clients').stream(primaryKey: ['id']).listen((data) async {
+      _clients = data.map((row) => Map<String, dynamic>.from(row)).toList();
+      for (final client in _clients) {
+        await _localDb.insertClientLocally({...client, 'is_synced': 1});
+      }
+      notifyListeners();
+    });
   }
 }
