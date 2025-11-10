@@ -16,32 +16,38 @@ class LocalQueueService {
   }
 
   Future<Database> _initDB() async {
-    if (_inMemory) {
-      return await openDatabase(
-        ':memory:',
-        version: 1,
-        onCreate: _onCreate,
-      );
-    } else {
-      final dbPath = await getDatabasesPath();
-      final path = join(dbPath, 'waiting_room.db');
-      return openDatabase(path, version: 1, onCreate: _onCreate);
-    }
+    final dbPath = await getDatabasesPath();
+    final path = join(dbPath, 'waiting_room.db');
+
+    return openDatabase(
+      path,
+      version: 2, // bump version
+      onCreate: _onCreate,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE $tableName ADD COLUMN waiting_room_id TEXT');
+        }
+      },
+    );
   }
+
 
   // ✅ FIXED: must return Future<void>, not void
   Future<void> _onCreate(Database db, int version) async {
     await db.execute('''
-      CREATE TABLE $tableName (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        lat REAL,
-        lng REAL,
-        created_at TEXT NOT NULL,
-        is_synced INTEGER NOT NULL DEFAULT 0
-      )
-    ''');
+    CREATE TABLE $tableName (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      lat REAL,
+      lng REAL,
+      created_at TEXT NOT NULL,
+      waiting_room_id TEXT,    -- ADD THIS
+      is_synced INTEGER NOT NULL DEFAULT 0
+    )
+  ''');
   }
+
+
 
   Future<void> insertClientLocally(Map<String, dynamic> client) async {
     final db = await database;

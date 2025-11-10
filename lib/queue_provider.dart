@@ -1,9 +1,10 @@
-import 'dart:async' show unawaited;
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'local_queue_service.dart';
 import 'geolocation_service.dart';
+import 'location_utils.dart';
 
 class QueueProvider extends ChangeNotifier {
   final SupabaseClient _supabase = Supabase.instance.client;
@@ -13,15 +14,31 @@ class QueueProvider extends ChangeNotifier {
   List<Map<String, dynamic>> _clients = [];
   List<Map<String, dynamic>> get clients => _clients;
 
+  List<Map<String, dynamic>> _rooms = [];
+  List<Map<String, dynamic>> get rooms => _rooms;
+
+  RealtimeChannel? _channel;
+  String? _currentRoomId;
+
   Future<void> initialize() async {
     await _loadQueue();
+    await _fetchRooms();
   }
 
   Future<void> _loadQueue() async {
     _clients = await _localDb.getClients();
     notifyListeners();
     await _syncLocalToRemote();
-    _setupRealtimeSubscription();
+  }
+
+  Future<void> _fetchRooms() async {
+    try {
+      final data = await _supabase.from('waiting_rooms').select();
+      _rooms = List<Map<String, dynamic>>.from(data);
+      notifyListeners();
+    } catch (e) {
+      print('Failed to fetch rooms: $e');
+    }
   }
 
   Future<void> _syncLocalToRemote() async {
@@ -42,31 +59,43 @@ class QueueProvider extends ChangeNotifier {
   }
 
   Future<void> addClient(String name) async {
-    final position = await _geoService.getCurrentPosition();
+    final pos = await _geoService.getCurrentPosition();
+    final lat = pos?.latitude ?? 0.0;
+    final lng = pos?.longitude ?? 0.0;
+
+    final roomId = await _findNearestRoom(lat, lng);
+    if (roomId == null) {
+      print('No room found near $lat, $lng');
+      return;
+    }
+
     final newClient = {
       'id': const Uuid().v4(),
       'name': name,
-      'lat': position?.latitude,
-      'lng': position?.longitude,
+      'lat': lat,
+      'lng': lng,
       'created_at': DateTime.now().toIso8601String(),
+      'waiting_room_id': roomId,
       'is_synced': 0,
     };
 
     await _localDb.insertClientLocally(newClient);
     _clients.add(newClient);
-    _clients.sort((a, b) => a['created_at'].compareTo(b['created_at']));
     notifyListeners();
 
     try {
       await _supabase.from('clients').insert({
         'id': newClient['id'],
         'name': newClient['name'],
-        'lat': newClient['lat'],
-        'lng': newClient['lng'],
+        'lat': lat,
+        'lng': lng,
+        'waiting_room_id': roomId,
         'created_at': newClient['created_at'],
       });
       await _localDb.markClientAsSynced(newClient['id'].toString());
-      await _refreshFromSupabase();
+      if (_currentRoomId == roomId) {
+        await refreshRoomClients(roomId);
+      }
     } catch (e) {
       print('Supabase insert failed: $e');
     }
@@ -84,9 +113,13 @@ class QueueProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshFromSupabase() async {
+  Future<void> refreshRoomClients(String roomId) async {
     try {
-      final data = await _supabase.from('clients').select().order('created_at');
+      final data = await _supabase
+          .from('clients')
+          .select()
+          .eq('waiting_room_id', roomId)
+          .order('created_at');
       _clients = List<Map<String, dynamic>>.from(data);
       notifyListeners();
     } catch (e) {
@@ -94,13 +127,50 @@ class QueueProvider extends ChangeNotifier {
     }
   }
 
-  void _setupRealtimeSubscription() {
-    _supabase.from('clients').stream(primaryKey: ['id']).listen((data) async {
-      _clients = data.map((row) => Map<String, dynamic>.from(row)).toList();
-      for (final client in _clients) {
-        await _localDb.insertClientLocally({...client, 'is_synced': 1});
+  Future<String?> _findNearestRoom(double lat, double lng) async {
+    if (_rooms.isEmpty) await _fetchRooms();
+    double minDist = double.infinity;
+    String? nearestRoomId;
+    for (final room in _rooms) {
+      final dist = calculateDistance(
+        lat, lng,
+        (room['latitude'] as num).toDouble(),
+        (room['longitude'] as num).toDouble(),
+      );
+      if (dist < minDist) {
+        minDist = dist;
+        nearestRoomId = room['id'].toString();
       }
-      notifyListeners();
-    });
+    }
+    return nearestRoomId;
+  }
+
+  void subscribeToRoom(String roomId) {
+    _channel?.unsubscribe();
+    _currentRoomId = roomId;
+
+    _channel = _supabase.channel('public:clients')
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'clients',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'waiting_room_id',
+          value: roomId,
+        ),
+        callback: (payload) async {
+          await refreshRoomClients(roomId);
+        },
+      )
+      ..subscribe();
+
+    refreshRoomClients(roomId);
+  }
+
+
+  void unsubscribe() {
+    _channel?.unsubscribe();
+    _currentRoomId = null;
   }
 }
