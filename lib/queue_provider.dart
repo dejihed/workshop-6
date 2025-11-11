@@ -20,6 +20,9 @@ class QueueProvider extends ChangeNotifier {
   RealtimeChannel? _channel;
   String? _currentRoomId;
 
+  // ⬅ Waiting time per client in minutes
+  static const int averageMinutesPerClient = 5;
+
   Future<void> initialize() async {
     await _loadQueue();
     await _fetchRooms();
@@ -168,9 +171,23 @@ class QueueProvider extends ChangeNotifier {
     refreshRoomClients(roomId);
   }
 
-
   void unsubscribe() {
     _channel?.unsubscribe();
     _currentRoomId = null;
+  }
+
+  // =================== Waiting Time Feature ===================
+  Future<int> estimateWaitTime(String roomId) async {
+    try {
+      final data = await _supabase
+          .from('clients')
+          .select('id')
+          .eq('waiting_room_id', roomId);
+      final count = data.length;
+      return count * averageMinutesPerClient;
+    } catch (e) {
+      print('Estimate wait time failed: $e');
+      return 0;
+    }
   }
 }

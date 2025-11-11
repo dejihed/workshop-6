@@ -18,21 +18,28 @@ class RoomListScreen extends StatelessWidget {
         itemCount: qp.rooms.length,
         itemBuilder: (_, i) {
           final room = qp.rooms[i];
-          return ListTile(
-            title: Text(room['name']),
-            subtitle: Text(
-              'lat: ${room['latitude']}, lng: ${room['longitude']}',
-            ),
-            onTap: () {
-              context.read<QueueProvider>().subscribeToRoom(room['id']);
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => WaitingRoomScreen(
-                    roomId: room['id'],
-                    roomName: room['name'],
-                  ),
+
+          return FutureBuilder<int>(
+            future: qp.estimateWaitTime(room['id'].toString()),
+            builder: (context, snapshot) {
+              final waitTime = snapshot.data ?? 0;
+              return ListTile(
+                title: Text(room['name']),
+                subtitle: Text(
+                  'Estimated wait time: $waitTime min',
                 ),
+                onTap: () {
+                  context.read<QueueProvider>().subscribeToRoom(room['id']);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => WaitingRoomScreen(
+                        roomId: room['id'],
+                        roomName: room['name'],
+                      ),
+                    ),
+                  );
+                },
               );
             },
           );
