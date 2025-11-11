@@ -20,7 +20,7 @@ class QueueProvider extends ChangeNotifier {
   RealtimeChannel? _channel;
   String? _currentRoomId;
 
-  static const int averageMinutesPerClient = 5;
+  static const int averageMinutesPerClient = 5; // Waiting time per client
 
   Future<void> initialize() async {
     await _loadQueue();
@@ -47,8 +47,7 @@ class QueueProvider extends ChangeNotifier {
     final unsynced = await _localDb.getUnsyncedClients();
     for (var client in unsynced) {
       try {
-        final remoteClient = Map<String, dynamic>.from(client)
-          ..remove('is_synced');
+        final remoteClient = Map<String, dynamic>.from(client)..remove('is_synced');
         await _supabase.from('clients').upsert(remoteClient);
         await _localDb.markClientAsSynced(client['id'].toString());
       } catch (e) {
@@ -71,7 +70,6 @@ class QueueProvider extends ChangeNotifier {
       return;
     }
 
-    // Prevent adding clients if room is full
     final room = _rooms.firstWhere((r) => r['id'].toString() == roomId);
     final capacity = (room['capacity'] ?? 10) as int;
     final currentClients = await countClientsInRoom(roomId);
@@ -116,8 +114,7 @@ class QueueProvider extends ChangeNotifier {
     try {
       await _supabase.from('clients').delete().eq('id', id);
       final db = await _localDb.database;
-      await db.delete(LocalQueueService.tableName,
-          where: 'id = ?', whereArgs: [id]);
+      await db.delete(LocalQueueService.tableName, where: 'id = ?', whereArgs: [id]);
       _clients.removeWhere((c) => c['id'].toString() == id);
       notifyListeners();
     } catch (e) {
@@ -144,7 +141,6 @@ class QueueProvider extends ChangeNotifier {
     double minDist = double.infinity;
     String? nearestRoomId;
     for (final room in _rooms) {
-      if (room['latitude'] == null || room['longitude'] == null) continue;
       final dist = calculateDistance(
         lat,
         lng,
@@ -187,8 +183,7 @@ class QueueProvider extends ChangeNotifier {
     _currentRoomId = null;
   }
 
-  // ====== CAPACITY FEATURE ======
-
+  // ===== Capacity Feature =====
   Future<int> countClientsInRoom(String roomId) async {
     try {
       final data = await _supabase
@@ -200,11 +195,6 @@ class QueueProvider extends ChangeNotifier {
       print('Count query failed for room $roomId: $e');
       return 0;
     }
-  }
-
-  Future<int> estimateWaitTimeFromSupabase(String roomId) async {
-    final count = await countClientsInRoom(roomId);
-    return count * averageMinutesPerClient;
   }
 
   String getRoomStatus(int currentClients, int capacity) {
@@ -222,6 +212,17 @@ class QueueProvider extends ChangeNotifier {
         return Colors.orange;
       default:
         return Colors.green;
+    }
+  }
+
+  // ===== Waiting Time Feature =====
+  Future<int> estimateWaitTime(String roomId) async {
+    try {
+      final clientCount = await countClientsInRoom(roomId);
+      return clientCount * averageMinutesPerClient;
+    } catch (e) {
+      print('Estimate wait time failed for room $roomId: $e');
+      return 0;
     }
   }
 }
